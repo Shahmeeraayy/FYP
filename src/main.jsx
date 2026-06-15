@@ -182,6 +182,8 @@ function App() {
   const [archiveNotice, setArchiveNotice] = useState("");
   const [loginForm, setLoginForm] = useState({ email: "developer@llmrca.local", password: "validated-fix" });
   const [loginError, setLoginError] = useState("");
+  const [appNotice, setAppNotice] = useState("");
+  const [exportPayload, setExportPayload] = useState(null);
 
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) ?? sessions[0];
   const visibleNav = navItems.filter((item) => item.roles.includes(role));
@@ -246,8 +248,56 @@ function App() {
     setPatchStatus("Ready");
   }
 
+  function showAppNotice(message) {
+    setAppNotice(message);
+    window.clearTimeout(showAppNotice.timer);
+    showAppNotice.timer = window.setTimeout(() => setAppNotice(""), 2600);
+  }
+
   function archiveIncident(title) {
     setArchiveNotice(`${title} archived and action logged.`);
+  }
+
+  function exportReport() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      product: "LLM-Driven RCA",
+      session: selectedSession,
+      report: {
+        summary: "CrashLoopBackOff traced to missing JWT_SECRET secretRef in Kubernetes deployment.",
+        evidence: evidenceItems,
+        similarIncidents,
+        patchStatus,
+        patchDiff,
+        validationOutput: patchStatus === "Ready" ? validationOutput : "Patch remains pending validation."
+      }
+    };
+    setExportPayload(payload);
+    showAppNotice(`${selectedSession.id} export is ready for review.`);
+  }
+
+  function downloadExportReport() {
+    if (!exportPayload) return;
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${exportPayload.session.id.toLowerCase()}-rca-report.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showAppNotice(`Downloaded ${exportPayload.session.id} RCA report.`);
+  }
+
+  async function copyExportReport() {
+    if (!exportPayload) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(exportPayload, null, 2));
+      showAppNotice(`Copied ${exportPayload.session.id} report JSON.`);
+    } catch {
+      showAppNotice("Clipboard copy is unavailable in this browser.");
+    }
   }
 
   function handleLogin(event) {
@@ -286,16 +336,24 @@ function App() {
       <div className="app-main">
         <Topbar
           role={role}
+          sessions={sessions}
           setRole={(value) => {
             setRole(value);
             if (value === "Developer" && ["admin", "analytics"].includes(activeView)) {
               setActiveView("dashboard");
             }
           }}
+          setActiveView={setActiveView}
+          setSelectedSessionId={setSelectedSessionId}
           onMenu={() => setMobileNavOpen(true)}
-          onLogout={() => setIsAuthenticated(false)}
+          onLogout={() => {
+            setIsAuthenticated(false);
+            showAppNotice("");
+          }}
+          onNotice={showAppNotice}
         />
         <main className="content-area">
+          {appNotice && <div className="app-toast" role="status"><Check size={17} />{appNotice}</div>}
           {activeView === "dashboard" && (
             <DashboardView
               metrics={metrics}
@@ -309,6 +367,7 @@ function App() {
               validatePatch={validatePatch}
               feedback={feedback}
               setFeedback={setFeedback}
+              exportReport={exportReport}
             />
           )}
           {activeView === "sessions" && (
@@ -334,7 +393,43 @@ function App() {
           {activeView === "settings" && <SettingsView role={role} />}
         </main>
       </div>
+      {exportPayload && (
+        <ExportDialog
+          payload={exportPayload}
+          onClose={() => setExportPayload(null)}
+          onCopy={copyExportReport}
+          onDownload={downloadExportReport}
+        />
+      )}
       {mobileNavOpen && <button className="scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
+    </div>
+  );
+}
+
+function ExportDialog({ payload, onClose, onCopy, onDownload }) {
+  return (
+    <div className="modal-layer" role="dialog" aria-modal="true" aria-labelledby="export-title">
+      <section className="export-dialog">
+        <div className="modal-header">
+          <div>
+            <h2 id="export-title">Export RCA report</h2>
+            <p>{payload.session.id} · {payload.session.title}</p>
+          </div>
+          <button className="icon-button" aria-label="Close export dialog" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="export-summary">
+          <Detail label="Status" value={payload.session.status} />
+          <Detail label="Patch safety" value={payload.report.patchStatus} />
+          <Detail label="Evidence items" value={String(payload.report.evidence.length)} />
+          <Detail label="Similar incidents" value={String(payload.report.similarIncidents.length)} />
+        </div>
+        <pre className="export-preview">{JSON.stringify(payload, null, 2)}</pre>
+        <div className="button-row">
+          <button className="button secondary" onClick={onCopy}><Copy size={16} />Copy JSON</button>
+          <button className="button primary" onClick={onDownload}><Download size={16} />Download JSON</button>
+          <button className="button secondary" onClick={onClose}>Close</button>
+        </div>
+      </section>
     </div>
   );
 }
@@ -451,14 +546,53 @@ function Sidebar({ items, activeView, onNavigate, mobileOpen }) {
   );
 }
 
-function Topbar({ role, setRole, onMenu, onLogout }) {
+function Topbar({ role, sessions, setRole, setActiveView, setSelectedSessionId, onMenu, onLogout, onNotice }) {
+  const [openMenu, setOpenMenu] = useState("");
+  const [query, setQuery] = useState("");
+  const searchResults = sessions.filter((session) => {
+    const haystack = `${session.title} ${session.environment} ${session.service} ${session.status}`.toLowerCase();
+    return query.trim() && haystack.includes(query.trim().toLowerCase());
+  }).slice(0, 5);
+
+  function toggleMenu(menu) {
+    setOpenMenu((current) => current === menu ? "" : menu);
+  }
+
+  function openSession(session) {
+    setSelectedSessionId(session.id);
+    setActiveView("reports");
+    setQuery("");
+    setOpenMenu("");
+  }
+
   return (
     <header className="topbar">
       <button className="icon-button mobile-menu" onClick={onMenu} aria-label="Open navigation"><Menu size={19} /></button>
-      <label className="search-box">
-        <Search size={17} />
-        <input placeholder="Search sessions, services, validation output" />
-      </label>
+      <div className="topbar-menu search-menu">
+        <label className="search-box">
+          <Search size={17} />
+          <input
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setOpenMenu(event.target.value.trim() ? "search" : "");
+            }}
+            onFocus={() => query.trim() && setOpenMenu("search")}
+            placeholder="Search sessions, services, validation output"
+          />
+        </label>
+        {openMenu === "search" && (
+          <div className="topbar-popover search-popover">
+            <strong>Search results</strong>
+            {searchResults.length ? searchResults.map((session) => (
+              <button key={session.id} className="popover-row" onClick={() => openSession(session)}>
+                <span>{session.title}</span>
+                <small>{session.id} · {session.service} · {session.status}</small>
+              </button>
+            )) : <p>No matching RCA sessions found.</p>}
+          </div>
+        )}
+      </div>
       <div className="topbar-actions">
         <label className="role-switcher">
           <span>Role</span>
@@ -468,9 +602,60 @@ function Topbar({ role, setRole, onMenu, onLogout }) {
           </select>
           <ChevronDown size={16} />
         </label>
-        <button className="icon-button" aria-label="Notifications"><Bell size={18} /></button>
-        <button className="icon-button" aria-label="Help"><HelpCircle size={18} /></button>
-        <button className="profile-button" aria-label="Profile"><UserRound size={17} /><span>Qarib</span></button>
+        <div className="topbar-menu">
+          <button className="icon-button" aria-label="Notifications" onClick={() => toggleMenu("notifications")}><Bell size={18} /></button>
+          {openMenu === "notifications" && (
+            <div className="topbar-popover">
+              <strong>Notifications</strong>
+              <button className="popover-row" onClick={() => { setActiveView("reports"); setOpenMenu(""); }}>
+                <span>Patch validation waiting</span>
+                <small>RCA-2048 needs kubectl dry-run before export.</small>
+              </button>
+              <button className="popover-row" onClick={() => { setActiveView("sessions"); setOpenMenu(""); }}>
+                <span>Partial parser warning</span>
+                <small>RCA-2047 has malformed Kubernetes event lines.</small>
+              </button>
+              <button className="text-button popover-action" onClick={() => { setOpenMenu(""); onNotice("Notifications marked as reviewed."); }}>Mark reviewed</button>
+            </div>
+          )}
+        </div>
+        <div className="topbar-menu">
+          <button className="icon-button" aria-label="Help" onClick={() => toggleMenu("help")}><HelpCircle size={18} /></button>
+          {openMenu === "help" && (
+            <div className="topbar-popover">
+              <strong>Help</strong>
+              <button className="popover-row" onClick={() => { setActiveView("new"); setOpenMenu(""); }}>
+                <span>Start guided RCA</span>
+                <small>Create a session, add logs, attach config, run RCA.</small>
+              </button>
+              <button className="popover-row" onClick={() => { setActiveView("reports"); setOpenMenu(""); }}>
+                <span>Review validated fixes</span>
+                <small>Copy and download only after validator output passes.</small>
+              </button>
+              <button className="popover-row" onClick={() => { setActiveView("memory"); setOpenMenu(""); }}>
+                <span>Use incident memory</span>
+                <small>Compare current incidents with top-5 similar failures.</small>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="topbar-menu">
+          <button className="profile-button" aria-label="Profile" onClick={() => toggleMenu("profile")}><UserRound size={17} /><span>Qarib</span></button>
+          {openMenu === "profile" && (
+            <div className="topbar-popover profile-popover">
+              <strong>Qarib Iqbal</strong>
+              <p>LLM Engineer / RCA Reasoning</p>
+              <button className="popover-row" onClick={() => { setActiveView("settings"); setOpenMenu(""); }}>
+                <span>Profile settings</span>
+                <small>Notification and account preferences.</small>
+              </button>
+              <button className="popover-row" onClick={() => { setRole(role === "Developer" ? "Admin" : "Developer"); setOpenMenu(""); }}>
+                <span>Switch to {role === "Developer" ? "Admin" : "Developer"}</span>
+                <small>Preview role-aware navigation.</small>
+              </button>
+            </div>
+          )}
+        </div>
         <button className="icon-button" aria-label="Sign out" onClick={onLogout}><X size={18} /></button>
       </div>
     </header>
@@ -483,7 +668,7 @@ function DashboardView(props) {
       <PageHeader
         title="Operations dashboard"
         description="Monitor RCA sessions, evidence quality, patch safety and incident memory from one review surface."
-        actions={<><button className="button primary" onClick={() => props.setActiveView("new")}><Plus size={16} />New RCA Session</button><button className="button secondary"><Download size={16} />Export report</button></>}
+        actions={<><button className="button primary" onClick={() => props.setActiveView("new")}><Plus size={16} />New RCA Session</button><button className="button secondary" onClick={props.exportReport}><Download size={16} />Export report</button></>}
       />
       <div className="metrics-grid">
         {props.metrics.map((metric) => <StatCard key={metric.label} {...metric} />)}
