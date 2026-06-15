@@ -538,10 +538,6 @@ function Sidebar({ items, activeView, onNavigate, mobileOpen }) {
           );
         })}
       </nav>
-      <div className="sidebar-footer">
-        <StatusBadge value="JWT protected" tone="neutral" icon={Lock} />
-        <p>Prototype uses local state only. Backend APIs remain a future integration.</p>
-      </div>
     </aside>
   );
 }
